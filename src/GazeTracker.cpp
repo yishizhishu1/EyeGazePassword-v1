@@ -253,13 +253,17 @@ void GazeTracker::finishCalibration()
     if (eyeEnough) {
         float sx = std::max(std::fabs(eyeMed[1].x - eyeMed[0].x),
                             std::fabs(eyeMed[2].x - eyeMed[0].x));
-        float sy = std::max(std::fabs(eyeMed[3].y - eyeMed[0].y),
-                            std::fabs(eyeMed[4].y - eyeMed[0].y));
+        float upY = std::fabs(eyeMed[3].y - eyeMed[0].y);
+        float downY = std::fabs(eyeMed[4].y - eyeMed[0].y);
+        float sy = std::max(upY, downY);
         if (sx >= kMinEyeScale || sy >= kMinEyeScale) {
             nd.eyeValid  = true;
             nd.eyeCenter = eyeMed[0];
             nd.eyeScale  = cv::Point2f(std::max(sx, kMinEyeScale),
                                        std::max(sy, kMinEyeScale));
+            // 上/下分别归一化，避免只向下动作很大时把上排的映射压小
+            nd.eyeScaleUpY   = std::max(upY, kMinEyeScale);
+            nd.eyeScaleDownY = std::max(downY, kMinEyeScale);
             calibEyeOk_ = true;
         }
     }
@@ -274,13 +278,16 @@ void GazeTracker::finishCalibration()
     if (headEnough) {
         float sx = std::max(std::fabs(headMed[1].x - headMed[0].x),
                             std::fabs(headMed[2].x - headMed[0].x));
-        float sy = std::max(std::fabs(headMed[3].y - headMed[0].y),
-                            std::fabs(headMed[4].y - headMed[0].y));
+        float upY = std::fabs(headMed[3].y - headMed[0].y);
+        float downY = std::fabs(headMed[4].y - headMed[0].y);
+        float sy = std::max(upY, downY);
         if (sx >= kMinHeadScale && sy >= kMinHeadScale) {
             nd.headValid  = true;
             nd.headCenter = headMed[0];
             nd.headScale  = cv::Point2f(std::max(sx, kMinHeadScale),
                                         std::max(sy, kMinHeadScale));
+            nd.headScaleUpY   = std::max(upY, kMinHeadScale);
+            nd.headScaleDownY = std::max(downY, kMinHeadScale);
             calibHeadOk_ = true;
         }
     }
@@ -321,8 +328,12 @@ bool GazeTracker::saveCalibration(const std::string& path) const
     fs << "headValid"  << (int)calib_.headValid;
     fs << "eyeCenter"  << calib_.eyeCenter;
     fs << "eyeScale"   << calib_.eyeScale;
+    fs << "eyeScaleUpY"   << calib_.eyeScaleUpY;
+    fs << "eyeScaleDownY" << calib_.eyeScaleDownY;
     fs << "headCenter" << calib_.headCenter;
     fs << "headScale"  << calib_.headScale;
+    fs << "headScaleUpY"   << calib_.headScaleUpY;
+    fs << "headScaleDownY" << calib_.headScaleDownY;
     if (calib_.hasFaceGuide) {
         fs << "guideX" << calib_.faceGuide.x
            << "guideY" << calib_.faceGuide.y
@@ -346,6 +357,18 @@ bool GazeTracker::loadCalibration(const std::string& path)
     fs["eyeScale"]   >> d.eyeScale;
     fs["headCenter"] >> d.headCenter;
     fs["headScale"]  >> d.headScale;
+    try {
+        if (!fs["eyeScaleUpY"].empty())   fs["eyeScaleUpY"]   >> d.eyeScaleUpY;
+        if (!fs["eyeScaleDownY"].empty()) fs["eyeScaleDownY"] >> d.eyeScaleDownY;
+        if (!fs["headScaleUpY"].empty())   fs["headScaleUpY"]   >> d.headScaleUpY;
+        if (!fs["headScaleDownY"].empty()) fs["headScaleDownY"] >> d.headScaleDownY;
+    } catch (const cv::Exception&) {
+        // 旧标定文件没有方向量程，下面回退到 eyeScale.y / headScale.y
+    }
+    if (d.eyeScaleUpY   < kMinEyeScale) d.eyeScaleUpY   = d.eyeScale.y;
+    if (d.eyeScaleDownY < kMinEyeScale) d.eyeScaleDownY = d.eyeScale.y;
+    if (d.headScaleUpY   < kMinHeadScale) d.headScaleUpY   = d.headScale.y;
+    if (d.headScaleDownY < kMinHeadScale) d.headScaleDownY = d.headScale.y;
     try {
         int gx = 0, gy = 0, gw = 0, gh = 0;
         fs["guideX"] >> gx; fs["guideY"] >> gy;
@@ -528,7 +551,11 @@ cv::Point2f GazeTracker::estimateHead(const TrackResult& r, bool& poseFresh, cv:
     // 已标定：直接用标定中心/量程做线性映射
     if (calib_.headValid) {
         float hx = (headRaw.x - calib_.headCenter.x) / calib_.headScale.x;
-        float hy = (headRaw.y - calib_.headCenter.y) / calib_.headScale.y;
+        // 上/下方向使用各自的量程；旧标定文件没有方向量程时回退到 headScale.y
+        float headUpY   = (calib_.headScaleUpY > 0.f) ? calib_.headScaleUpY : calib_.headScale.y;
+        float headDownY = (calib_.headScaleDownY > 0.f) ? calib_.headScaleDownY : calib_.headScale.y;
+        float headYScale = (headRaw.y < calib_.headCenter.y) ? headUpY : headDownY;
+        float hy = (headRaw.y - calib_.headCenter.y) / headYScale;
         hx = std::max(-1.f, std::min(1.f, hx));
         hy = std::max(-1.f, std::min(1.f, hy));
         smoothHead_ = smoothHead_ * 0.55f + cv::Point2f(hx, hy) * 0.45f;
@@ -668,7 +695,11 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
         if (calib_.eyeValid) {
             // 已标定：raw - 标定中心，再除以标定量程
             float ex = (raw.x - calib_.eyeCenter.x) / calib_.eyeScale.x;
-            float ey = (raw.y - calib_.eyeCenter.y) / calib_.eyeScale.y;
+            // 上/下方向使用各自的量程；旧标定文件没有方向量程时回退到 eyeScale.y
+            float eyeUpY   = (calib_.eyeScaleUpY > 0.f) ? calib_.eyeScaleUpY : calib_.eyeScale.y;
+            float eyeDownY = (calib_.eyeScaleDownY > 0.f) ? calib_.eyeScaleDownY : calib_.eyeScale.y;
+            float eyeYScale = (raw.y < calib_.eyeCenter.y) ? eyeUpY : eyeDownY;
+            float ey = (raw.y - calib_.eyeCenter.y) / eyeYScale;
             ex = std::max(-1.f, std::min(1.f, ex));
             ey = std::max(-1.f, std::min(1.f, ey));
             smoothGaze_ = smoothGaze_ * 0.6f + cv::Point2f(ex, ey) * 0.4f;

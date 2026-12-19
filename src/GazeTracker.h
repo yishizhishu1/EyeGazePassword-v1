@@ -26,6 +26,12 @@ struct CalibData {
     cv::Point2f eyeScale{0.2f, 0.2f};
     cv::Point2f headCenter{0.f, 0.f};
     cv::Point2f headScale{0.1f, 0.1f};
+    // 竖直方向的上/下量程分开保存：向下幅度更大时不能把向上映射压小，
+    // 否则上排 1/2/3 会明显比下排难触发。旧标定文件没有这两个字段时回退 eyeScale.y。
+    float eyeScaleUpY = 0.f;
+    float eyeScaleDownY = 0.f;
+    float headScaleUpY = 0.f;
+    float headScaleDownY = 0.f;
     // 标定时（看中心点 5 时）记录的脸框，运行时画成头部参考框
     cv::Rect faceGuide{0, 0, 0, 0};
     bool hasFaceGuide = false;

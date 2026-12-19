@@ -102,6 +102,9 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 - **上排 1/2/3 敏感度**：融合后的视线若向上（`y < 0`）额外乘 1.25（`kUpGain`），
   上排分界线从 0.35 放宽到 0.30（`topDead`）；水平方向和中/下排保持原判定，
   让 1/2/3 更容易选中，同时保留 0.9s 驻留防误触；
+- **上/下方向量程分开**：标定文件新增 `eyeScaleUpY/eyeScaleDownY`、`headScaleUpY/headScaleDownY`，
+  运行时按视线方向选用；避免向下动作幅度大时把向上的映射压小。旧标定文件没有这些字段时
+  回退到 `eyeScale.y/headScale.y`，按 `K` 重新标定后生效；
 - **头部参考框**：标定看中心点 5 时记录脸框中位数，运行时在画面上画虚线框：
   脸在框内且大小合适显示绿色 `HEAD OK`，偏出显示橙色 `MOVE HEAD INTO FRAME`，
   大小不对显示 `MOVE CLOSER / FARTHER`；未标定时显示画面中央默认框；

@@ -573,11 +573,13 @@ int main(int argc, char** argv)
                       << ", head " << (tracker.calibLastHeadOk() ? "OK" : "failed/kept") << "\n";
             if (cd.eyeValid) {
                 std::cout << "  eye  center=(" << cd.eyeCenter.x << ", " << cd.eyeCenter.y
-                          << ") scale=(" << cd.eyeScale.x << ", " << cd.eyeScale.y << ")\n";
+                          << ") scale=(" << cd.eyeScale.x << ", " << cd.eyeScale.y
+                          << ") upY=" << cd.eyeScaleUpY << " downY=" << cd.eyeScaleDownY << "\n";
             }
             if (cd.headValid) {
                 std::cout << "  head center=(" << cd.headCenter.x << ", " << cd.headCenter.y
-                          << ") scale=(" << cd.headScale.x << ", " << cd.headScale.y << ")\n";
+                          << ") scale=(" << cd.headScale.x << ", " << cd.headScale.y
+                          << ") upY=" << cd.headScaleUpY << " downY=" << cd.headScaleDownY << "\n";
             }
             if (tracker.calibrationValid()) {
                 if (tracker.saveCalibration(calibPath))
