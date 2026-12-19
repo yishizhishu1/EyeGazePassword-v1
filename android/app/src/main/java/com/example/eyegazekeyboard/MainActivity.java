@@ -3,10 +3,13 @@ package com.example.eyegazekeyboard;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
+import android.hardware.Camera;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
+import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -35,6 +38,7 @@ import java.util.List;
  */
 public class MainActivity extends Activity implements CameraBridgeViewBase.CvCameraViewListener2 {
     private static final int REQ_CAMERA = 1001;
+    private static final String TAG = "GazeApp";
 
     private static final int CAL_SETTLE = 0;
     private static final int CAL_COLLECT = 1;
@@ -57,6 +61,14 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
     private Button btnMode;
     private Button btnClear;
     private Button btnHelp;
+
+    // 摄像头帧：Android Camera1 的预览回调是传感器方向，竖屏时需要先顺时针旋转再镜像
+    private int cameraRotation = 90;
+    private int defaultCameraRotation = 90;
+    private Mat workFrame;   // 延迟到 OpenCV native 库加载完成后再创建
+    private boolean rotationLocked = false;   // 检测到人脸后锁定画面旋转
+    private int rotationProbeCount = 0;       // 已额外尝试过几个 90° 方向
+    private long lastRotationProbeMs = 0;
 
     private GazeTracker tracker;
     private final PasswordGate gate = new PasswordGate();
@@ -126,7 +138,49 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
         btnHelp = findViewById(R.id.btn_help);
 
         cameraView.setCvCameraViewListener(this);
-        cameraView.setCameraIndex(CameraBridgeViewBase.CAMERA_ID_FRONT);
+
+        // 竖屏：Camera1 的预览回调是传感器方向，需要先顺时针旋转到竖直，再左右镜像。
+        // 前置传感器通常 orientation=270；官方公式得到逆时针 270° = 顺时针 90°。
+        int frontId = CameraBridgeViewBase.CAMERA_ID_FRONT;
+        int sensorOrientation = 270;
+        boolean isFront = true;
+        try {
+            int n = Camera.getNumberOfCameras();
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            for (int i = 0; i < n; i++) {
+                Camera.getCameraInfo(i, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                    frontId = i;
+                    sensorOrientation = info.orientation;
+                    isFront = true;
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "query camera info failed", t);
+        }
+        int displayDegrees = 0;
+        try {
+            switch (getWindowManager().getDefaultDisplay().getRotation()) {
+                case Surface.ROTATION_90: displayDegrees = 90; break;
+                case Surface.ROTATION_180: displayDegrees = 180; break;
+                case Surface.ROTATION_270: displayDegrees = 270; break;
+                default: displayDegrees = 0; break;
+            }
+        } catch (Throwable t) {
+            // ignore
+        }
+        if (isFront) {
+            int rotCCW = (sensorOrientation - displayDegrees + 360) % 360;
+            cameraRotation = (360 - rotCCW) % 360;
+        } else {
+            cameraRotation = (sensorOrientation + displayDegrees) % 360;
+        }
+        Log.i(TAG, "frontId=" + frontId + " sensorOrientation=" + sensorOrientation
+                + " displayDegrees=" + displayDegrees + " rotationCW=" + cameraRotation);
+        defaultCameraRotation = cameraRotation;
+        cameraView.setCameraIndex(frontId);
+        cameraView.setFrameRotation(cameraRotation);
         cameraView.setMaxFrameSize(640, 480);   // 手机端 640x480 足够，处理更流畅
         cameraView.setVisibility(View.GONE);
 
@@ -235,6 +289,11 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
         cameraView.setCameraPermissionGranted();
         cameraView.setVisibility(View.VISIBLE);
         overlayView.setVisibility(View.VISIBLE);
+        rotationLocked = false;
+        rotationProbeCount = 0;
+        cameraRotation = defaultCameraRotation;
+        cameraView.setFrameRotation(cameraRotation);
+        lastRotationProbeMs = nowMs();
         cameraView.enableView();
         cameraStarted = true;
         hideHelp();
@@ -538,9 +597,30 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
 
     @Override
     public Mat onCameraFrame(CameraBridgeViewBase.CvCameraViewFrame inputFrame) {
-        Mat rgba = inputFrame.rgba();
-        // 先左右镜像，后续检测/框/九宫格都在镜像图上，方向与用户看屏幕一致
-        Core.flip(rgba, rgba, 1);
+        Mat raw = inputFrame.rgba();
+        Mat rgba;
+        try {
+            if (workFrame == null) workFrame = new Mat();
+            // 先按传感器方向转到竖直，再左右镜像
+            switch (cameraRotation) {
+                case 90:
+                    Core.rotate(raw, workFrame, Core.ROTATE_90_CLOCKWISE);
+                    break;
+                case 180:
+                    Core.rotate(raw, workFrame, Core.ROTATE_180);
+                    break;
+                case 270:
+                    Core.rotate(raw, workFrame, Core.ROTATE_90_COUNTERCLOCKWISE);
+                    break;
+                default:
+                    raw.copyTo(workFrame);
+                    break;
+            }
+            Core.flip(workFrame, workFrame, 1);
+            rgba = workFrame;
+        } catch (Throwable t) {
+            return raw;
+        }
 
         if (helpShowing) return rgba;
         if (tracker == null) return rgba;
@@ -563,6 +643,28 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
         } catch (Throwable t) {
             return rgba;
         }
+
+        // 兜底：如果 CameraInfo 给出的方向仍找不到人脸，最多额外尝试 3 个 90° 方向，
+        // 一旦检测到人脸就锁定；若四个方向都没找到，就回到 CameraInfo 的方向并停止探测，
+        // 避免用户在画面外时预览一直转。
+        if (r.faceFound) {
+            rotationLocked = true;
+        } else if (!rotationLocked && now - lastRotationProbeMs > 1500) {
+            if (rotationProbeCount < 3) {
+                rotationProbeCount++;
+                cameraRotation = (cameraRotation + 90) % 360;
+                lastRotationProbeMs = now;
+                if (cameraView != null) cameraView.setFrameRotation(cameraRotation);
+                Log.i(TAG, "auto-rotate probe " + rotationProbeCount + " -> " + cameraRotation + " degree");
+            } else {
+                cameraRotation = defaultCameraRotation;
+                lastRotationProbeMs = now;
+                rotationLocked = true;
+                if (cameraView != null) cameraView.setFrameRotation(cameraRotation);
+                Log.i(TAG, "auto-rotate probe exhausted, back to " + cameraRotation + " degree");
+            }
+        }
+
         drawHot = false;
         drawHotR = drawHotC = -1;
         drawProgress = 0f;
@@ -617,12 +719,14 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
                         .append(TARGET_NAME[calibTarget]).append("】黄色圆点（")
                         .append(calibPhase == CAL_COLLECT ? "采集中" : "准备").append("）");
             }
-        } else if (!tracker.hasCalibration()) {
-            sb.append("请点击【开始标定】完成 5 点标定");
         } else if (!r.faceFound) {
-            sb.append("未检测到人脸，请调整距离和光线");
+            sb.append(rotationLocked
+                    ? "未检测到人脸，请调整距离和光线"
+                    : "未检测到人脸，正在自动匹配画面方向…");
         } else if (!r.hasPupil) {
             sb.append("眼睛/瞳孔未检测到（可能眨眼），请保持眼睛睁开");
+        } else if (!tracker.hasCalibration()) {
+            sb.append("请点击【开始标定】完成 5 点标定");
         } else {
             if (passwordMode) {
                 sb.append("密码模式  ");

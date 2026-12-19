@@ -13,15 +13,37 @@ import org.opencv.android.JavaCameraView;
  * 目标位置以屏幕坐标为准）。
  */
 public class FillJavaCameraView extends JavaCameraView {
+    private int frameRotation = 0;   // 应用层把画面顺时针旋转的度数（0/90/180/270）
+    private int cacheOutW = -1, cacheOutH = -1;
+
     public FillJavaCameraView(Context context, AttributeSet attrs) {
         super(context, attrs);
+    }
+
+    public void setFrameRotation(int rotation) {
+        frameRotation = ((rotation % 360) + 360) % 360;
     }
 
     @Override
     protected void deliverAndDrawFrame(CameraBridgeViewBase.CvCameraViewFrame frame) {
         if (mFrameWidth > 0 && mFrameHeight > 0 && getWidth() > 0 && getHeight() > 0) {
-            mScale = Math.max(getWidth() / (float) mFrameWidth,
-                    getHeight() / (float) mFrameHeight);
+            // 旋转 90/270 后，显示帧的宽高与摄像头预览尺寸互换
+            int outW = (frameRotation == 90 || frameRotation == 270) ? mFrameHeight : mFrameWidth;
+            int outH = (frameRotation == 90 || frameRotation == 270) ? mFrameWidth : mFrameHeight;
+
+            // OpenCV 默认按 mFrameWidth x mFrameHeight 分配缓存 Bitmap；
+            // 我们返回的是旋转后的 Mat，需让缓存 Bitmap 的宽高也匹配，否则 Utils.matToBitmap 会断言失败。
+            if (outW != cacheOutW || outH != cacheOutH) {
+                int oldW = mFrameWidth, oldH = mFrameHeight;
+                mFrameWidth = outW;
+                mFrameHeight = outH;
+                AllocateCache();
+                mFrameWidth = oldW;
+                mFrameHeight = oldH;
+                cacheOutW = outW;
+                cacheOutH = outH;
+            }
+            mScale = Math.max(getWidth() / (float) outW, getHeight() / (float) outH);
         }
         super.deliverAndDrawFrame(frame);
     }

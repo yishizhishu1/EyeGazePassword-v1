@@ -31,7 +31,7 @@
         android:paddingBottom="4dp"
         android:text="正在准备…"
         android:textColor="#FFFFFF"
-        android:textSize="13sp" />
+        android:textSize="11sp" />
 
     <LinearLayout
         android:id="@+id/control_bar"
@@ -49,12 +49,12 @@
             android:layout_height="wrap_content"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingLeft="12dp"
-            android:paddingTop="6dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="6dp"
+            android:paddingLeft="6dp"
+            android:paddingTop="4dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="4dp"
             android:text="@string/calibrate"
-            android:textSize="13sp" />
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/btn_zero"
@@ -62,12 +62,12 @@
             android:layout_height="wrap_content"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingLeft="12dp"
-            android:paddingTop="6dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="6dp"
+            android:paddingLeft="6dp"
+            android:paddingTop="4dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="4dp"
             android:text="@string/zero"
-            android:textSize="13sp" />
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/btn_mode"
@@ -75,12 +75,12 @@
             android:layout_height="wrap_content"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingLeft="12dp"
-            android:paddingTop="6dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="6dp"
+            android:paddingLeft="6dp"
+            android:paddingTop="4dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="4dp"
             android:text="@string/mode"
-            android:textSize="13sp" />
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/btn_clear"
@@ -88,12 +88,12 @@
             android:layout_height="wrap_content"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingLeft="12dp"
-            android:paddingTop="6dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="6dp"
+            android:paddingLeft="6dp"
+            android:paddingTop="4dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="4dp"
             android:text="@string/clear"
-            android:textSize="13sp" />
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/btn_help"
@@ -101,12 +101,12 @@
             android:layout_height="wrap_content"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingLeft="12dp"
-            android:paddingTop="6dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="6dp"
+            android:paddingLeft="6dp"
+            android:paddingTop="4dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="4dp"
             android:text="@string/help"
-            android:textSize="13sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
     <LinearLayout
