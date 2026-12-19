@@ -4,8 +4,14 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <org.opencv.android.JavaCameraView
+    <com.example.eyegazekeyboard.FillJavaCameraView
         android:id="@+id/camera_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <com.example.eyegazekeyboard.GazeOverlayView
+        android:id="@+id/overlay_view"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />

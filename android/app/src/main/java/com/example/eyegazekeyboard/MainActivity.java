@@ -3,6 +3,7 @@ package com.example.eyegazekeyboard;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -46,7 +47,8 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
     private static final double GRACE_MS = 450.0;
     private static final double COOLDOWN_MS = 200.0;
 
-    private JavaCameraView cameraView;
+    private FillJavaCameraView cameraView;
+    private GazeOverlayView overlayView;
     private TextView statusText;
     private View helpOverlay;
     private Button btnStart;
@@ -103,11 +105,19 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // 允许内容延伸到挖孔/刘海区域，横屏时左边不再留一条黑边
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
         setContentView(R.layout.activity_main);
 
         statusText = findViewById(R.id.status_text);
         helpOverlay = findViewById(R.id.help_overlay);
         cameraView = findViewById(R.id.camera_view);
+        overlayView = findViewById(R.id.overlay_view);
         btnStart = findViewById(R.id.btn_start);
         btnCalibrate = findViewById(R.id.btn_calibrate);
         btnZero = findViewById(R.id.btn_zero);
@@ -135,11 +145,30 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
     @Override
     protected void onResume() {
         super.onResume();
+        hideSystemUi();
         ensureOpenCV();
         ensureTracker();
         if (cameraStarted && opencvReady) {
             cameraView.enableView();
         }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemUi();
+    }
+
+    /** 隐藏状态栏/导航栏，让相机预览和九宫格铺满屏幕。 */
+    @SuppressWarnings("deprecation")
+    private void hideSystemUi() {
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
 
     /** OpenCV native 库加载完成后才能创建 CascadeClassifier。 */
@@ -205,6 +234,7 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
         }
         cameraView.setCameraPermissionGranted();
         cameraView.setVisibility(View.VISIBLE);
+        overlayView.setVisibility(View.VISIBLE);
         cameraView.enableView();
         cameraStarted = true;
         hideHelp();
@@ -400,8 +430,10 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
         boolean hasDir = false;
         if (tracker.hasCalibration() && r.faceFound && !eyesLost) {
             if (!(Math.abs(r.gazeX) < 0.15f && Math.abs(r.gazeY) < 0.15f)) {
-                rawC = r.gazeX < -0.35f ? 0 : (r.gazeX > 0.35f ? 2 : 1);
-                rawR = r.gazeY < -0.35f ? 0 : (r.gazeY > 0.35f ? 2 : 1);
+                // 标定把左右/上下格中心分别映射到 ±1，格子的几何边界就在 ±0.5；
+                // 用 0.5 做死区，选中分界才和屏幕上看到的九宫格边界对齐。
+                rawC = r.gazeX < -0.5f ? 0 : (r.gazeX > 0.5f ? 2 : 1);
+                rawR = r.gazeY < -0.5f ? 0 : (r.gazeY > 0.5f ? 2 : 1);
                 hasDir = true;
             }
         }
@@ -541,6 +573,15 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
             handleDwell(r, now);
         }
 
+        int overlayTargetR = -1, overlayTargetC = -1;
+        if (calibrating && calibTarget >= 0 && calibTarget < 5) {
+            overlayTargetR = TARGET_R[calibTarget];
+            overlayTargetC = TARGET_C[calibTarget];
+        }
+        overlayView.setState(calibrating, overlayTargetR, overlayTargetC,
+                drawHot, drawHotR, drawHotC, drawProgress,
+                r.gazeX, r.gazeY, tracker.hasCalibration());
+
         drawFrame(rgba, r);
         updateStatus(r, now);
         lastFrameMs = now;
@@ -548,14 +589,8 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
     }
 
     private void drawFrame(Mat rgba, GazeTracker.Result r) {
-        int w = rgba.cols();
-        int h = rgba.rows();
-        int gs = (int) Math.min(w * 0.78, h * 0.68);
-        int gx = (w - gs) / 2;
-        int gy = (int) ((h - gs) * 0.45);
-        int cw = Math.max(1, gs / 3);
-
-        // 人脸/眼睛/瞳孔框
+        // 九宫格、进度、标定目标、视线十字由 GazeOverlayView 用屏幕坐标绘制，
+        // 这里只在摄像头帧上画人脸/眼睛/瞳孔检测框。
         if (r.faceFound) {
             Imgproc.rectangle(rgba, new Point(r.face.x, r.face.y),
                     new Point(r.face.x + r.face.width, r.face.y + r.face.height),
@@ -569,71 +604,6 @@ public class MainActivity extends Activity implements CameraBridgeViewBase.CvCam
                 Imgproc.circle(rgba, e.pupil, 3, new Scalar(0, 0, 255, 255), -1);
             }
         }
-
-        // 九宫格自动量程
-        for (int rr = 0; rr < 3; rr++) {
-            for (int cc = 0; cc < 3; cc++) {
-                Rect cr = new Rect(gx + cc * cw, gy + rr * cw, cw, cw);
-                boolean hot = drawHot && rr == drawHotR && cc == drawHotC;
-
-                Mat roi = new Mat(rgba, cr);
-                Mat lay = new Mat(roi.size(), rgba.type(),
-                        hot ? new Scalar(0, 150, 0, 255) : new Scalar(50, 50, 50, 255));
-                Core.addWeighted(roi, hot ? 0.55 : 0.78, lay, hot ? 0.45 : 0.22, 0, roi);
-                roi.release();
-                lay.release();
-
-                Imgproc.rectangle(rgba, new Point(cr.x, cr.y),
-                        new Point(cr.x + cr.width, cr.y + cr.height),
-                        hot ? new Scalar(0, 230, 0, 255) : new Scalar(110, 110, 110, 255), 2);
-
-                String label = String.valueOf(rr * 3 + cc + 1);
-                double fs = Math.max(1.0, cr.height / 85.0);
-                int th = Math.max(2, (int) (cr.height / 40.0));
-                int[] baseline = new int[1];
-                Size ts = Imgproc.getTextSize(label, Imgproc.FONT_HERSHEY_SIMPLEX, fs, th, baseline);
-                Point org = new Point(cr.x + (cr.width - ts.width) / 2.0,
-                        cr.y + (cr.height + ts.height) / 2.0);
-                Imgproc.putText(rgba, label, org, Imgproc.FONT_HERSHEY_SIMPLEX, fs,
-                        hot ? new Scalar(0, 255, 0, 255) : new Scalar(240, 240, 240, 255),
-                        th, Imgproc.LINE_AA);
-
-                if (hot) {
-                    int barH = Math.max(6, cr.height / 22);
-                    Imgproc.rectangle(rgba,
-                            new Point(cr.x + 3, cr.y + 3),
-                            new Point(cr.x + 3 + (int) ((cr.width - 6) * Math.max(0f, Math.min(1f, drawProgress))),
-                                    cr.y + 3 + barH),
-                            new Scalar(0, 255, 255, 255), -1);
-                }
-            }
-        }
-
-        // 视线十字（仅已标定时）
-        if (tracker.hasCalibration() && !calibrating) {
-            double cx = gx + gs / 2.0;
-            double cy = gy + gs / 2.0;
-            double px = cx + r.gazeX * gs * 0.45;
-            double py = cy + r.gazeY * gs * 0.45;
-            Imgproc.line(rgba, new Point(cx, cy), new Point(px, py),
-                    new Scalar(0, 255, 0, 255), 2);
-            Imgproc.circle(rgba, new Point(px, py), 5, new Scalar(0, 255, 0, 255), 2);
-        }
-
-        // 标定目标圆点
-        if (calibrating && calibTarget >= 0 && calibTarget < 5) {
-            int tr = TARGET_R[calibTarget], tc = TARGET_C[calibTarget];
-            Rect cr = new Rect(gx + tc * cw, gy + tr * cw, cw, cw);
-            Imgproc.rectangle(rgba, new Point(cr.x, cr.y),
-                    new Point(cr.x + cr.width, cr.y + cr.height),
-                    new Scalar(0, 255, 255, 255), 4);
-            int rad = (int) (Math.min(cr.width, cr.height) * 0.12);
-            Point center = new Point(cr.x + cr.width / 2.0, cr.y + cr.height / 2.0);
-            Imgproc.circle(rgba, center, rad, new Scalar(0, 255, 255, 255), -1);
-            Imgproc.circle(rgba, center, rad + 8, new Scalar(0, 220, 220, 255), 2);
-        }
-
-        // 检测数量（eyes/pupil）显示在顶部 Android TextView 状态栏里，避免与摄像头画面上的文字重叠
     }
 
     private void updateStatus(GazeTracker.Result r, long now) {

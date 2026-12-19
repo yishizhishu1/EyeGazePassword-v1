@@ -114,6 +114,8 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 ### 任务 6：安卓 App（`android/`）
 
 - 启动 App 先显示中文《使用说明》，点击 **开始使用** 才打开前置摄像头（视频只在本地处理）；
+- **全屏预览**：摄像头画面中心裁剪铺满屏幕，隐藏系统栏并延伸到挖孔区；
+  九宫格由独立覆盖层按**屏幕坐标**绘制（`GazeOverlayView`），不会缩在摄像头帧的小区域里；
 - 5 点标定（中心、左、右、上、下）→ 九宫格约 0.9 秒凝视选中；
 - **切换模式** 进入密码输入，依次选 `1、2、3、4`，正确 `ACCESS GRANTED`、错误 `WRONG PASSWORD`；
 - 底部还有 **取零位 / 重输 / 说明** 按钮；
