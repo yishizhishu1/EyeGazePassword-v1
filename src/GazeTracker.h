@@ -1,10 +1,16 @@
 #pragma once
 #include <opencv2/opencv.hpp>
+#ifdef EYEGAZE_USE_DLIB
+#include <dlib/opencv.h>
+#include <dlib/image_processing.h>
+#endif
 
 // 单只眼睛的检测结果（相对人脸框的坐标）
 struct EyeInfo {
     cv::Rect box;        // 眼睛在整幅图像中的矩形
     cv::Point2f pupil;   // 瞳孔中心（整幅图像坐标）
+    cv::Point2f refCenter{0.f, 0.f};  // 归一化参考中心（关键点=两眼角中点；Haar=眼框中心）
+    cv::Point2f halfSize{1.f, 1.f};   // 归一化尺度（关键点=眼角距一半；Haar=眼框半宽高）
     bool hasPupil = false;
 };
 
@@ -20,6 +26,9 @@ struct CalibData {
     cv::Point2f eyeScale{0.2f, 0.2f};
     cv::Point2f headCenter{0.f, 0.f};
     cv::Point2f headScale{0.1f, 0.1f};
+    // 标定时（看中心点 5 时）记录的脸框，运行时画成头部参考框
+    cv::Rect faceGuide{0, 0, 0, 0};
+    bool hasFaceGuide = false;
 };
 
 // 一帧的检测结果
@@ -94,6 +103,11 @@ public:
 private:
     cv::CascadeClassifier faceCascade_;
     cv::CascadeClassifier eyeCascade_;
+#ifdef EYEGAZE_USE_DLIB
+    // 可选的 dlib 68 点关键点模型（加载失败或未编译时回退 Haar 找眼）
+    dlib::shape_predictor landmarkPredictor_;
+    bool landmarkOk_ = false;
+#endif
 
     // 在眼睛 ROI 内找瞳孔（暗区质心）
     bool findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Point2f& pupilOut);
@@ -112,7 +126,9 @@ private:
     static constexpr int kCalibCollectFrames  = 40;
     static constexpr int kCalibMinSamples     = 15;
     static constexpr float kMinEyeScale       = 0.08f;
-    static constexpr float kMinHeadScale      = 0.012f;
+    // 头部标定至少要有 3% 脸宽的移动量；太小说明头部相位几乎没动头，
+    // 线性映射会把噪声放大到 ±1（界面表现为 hScale≈0.01、head 长期饱和）
+    static constexpr float kMinHeadScale      = 0.03f;
 
     CalibData calib_;
     CalibPhase calibPhase_ = CalibPhase::Idle;
@@ -126,6 +142,7 @@ private:
     cv::Point2f rawHead_{0.f, 0.f};
     std::vector<cv::Point2f> calibEyeSamples_[kCalibSteps];
     std::vector<cv::Point2f> calibHeadSamples_[kCalibSteps];
+    std::vector<cv::Rect> guideSamples_;   // 标定中心点期间的脸框样本
 
     void updateCalibration(const cv::Point2f& eye, const cv::Point2f& head,
                            bool eyeOk, bool headOk);

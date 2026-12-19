@@ -1,6 +1,7 @@
 #include "GazeTracker.h"
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 
 bool GazeTracker::load(const std::string& cascadeDir)
 {
@@ -10,6 +11,37 @@ bool GazeTracker::load(const std::string& cascadeDir)
     bool okEye  = eyeCascade_.load(cascadeDir + "/haarcascade_eye_tree_eyeglasses.xml");
     if (!okEye)  // 退而求其次
         okEye = eyeCascade_.load(cascadeDir + "/haarcascade_eye.xml");
+
+#ifdef EYEGAZE_USE_DLIB
+    // 可选：dlib 68 点关键点模型（与 haarcascades 同级）。找不到时回退 Haar 找眼。
+    landmarkOk_ = false;
+    std::string base = cascadeDir;
+    while (!base.empty() && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+    const std::string hc = "haarcascades";
+    if (base.size() >= hc.size() && base.compare(base.size() - hc.size(), hc.size(), hc) == 0) {
+        base = base.substr(0, base.size() - hc.size());
+        while (!base.empty() && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+    }
+    const std::string cands[] = {
+        base + "/shape_predictor_68_face_landmarks.dat",
+        base + "/../shape_predictor_68_face_landmarks.dat",
+        "data/shape_predictor_68_face_landmarks.dat",
+    };
+    for (const auto& p : cands) {
+        try {
+            dlib::deserialize(p) >> landmarkPredictor_;
+            landmarkOk_ = true;
+            std::cout << "[INFO] dlib 68-point landmark model loaded: " << p << "\n";
+            break;
+        } catch (const std::exception&) {
+            // 继续试下一个路径
+        }
+    }
+    if (!landmarkOk_)
+        std::cout << "[WARN] dlib landmark model not found, fallback to Haar eyes\n";
+#else
+    std::cout << "[INFO] built without dlib; using Haar eyes\n";
+#endif
     return okFace && okEye;
 }
 
@@ -73,6 +105,7 @@ void GazeTracker::startCalibration()
         calibEyeSamples_[i].clear();
         calibHeadSamples_[i].clear();
     }
+    guideSamples_.clear();
     smoothGaze_ = cv::Point2f(0.f, 0.f);
     smoothHead_ = cv::Point2f(0.f, 0.f);
     lastCtl_ = cv::Point2f(0.f, 0.f);
@@ -90,6 +123,7 @@ void GazeTracker::cancelCalibration()
         calibEyeSamples_[i].clear();
         calibHeadSamples_[i].clear();
     }
+    guideSamples_.clear();
     if (wasRunning && (!calib_.eyeValid || !calib_.headValid))
         resetUncalibratedRefs();
 }
@@ -242,7 +276,7 @@ void GazeTracker::finishCalibration()
                             std::fabs(headMed[2].x - headMed[0].x));
         float sy = std::max(std::fabs(headMed[3].y - headMed[0].y),
                             std::fabs(headMed[4].y - headMed[0].y));
-        if (sx >= kMinHeadScale || sy >= kMinHeadScale) {
+        if (sx >= kMinHeadScale && sy >= kMinHeadScale) {
             nd.headValid  = true;
             nd.headCenter = headMed[0];
             nd.headScale  = cv::Point2f(std::max(sx, kMinHeadScale),
@@ -255,6 +289,27 @@ void GazeTracker::finishCalibration()
     smoothGaze_ = cv::Point2f(0.f, 0.f);
     smoothHead_ = cv::Point2f(0.f, 0.f);
     lastCtl_ = cv::Point2f(0.f, 0.f);
+
+    // 头部参考框：取标定中心点期间脸框的中位数（失败时保留旧参考框）
+    if (!guideSamples_.empty()) {
+        std::vector<int> xs, ys, ws, hs;
+        xs.reserve(guideSamples_.size()); ys.reserve(guideSamples_.size());
+        ws.reserve(guideSamples_.size()); hs.reserve(guideSamples_.size());
+        for (const auto& g : guideSamples_) {
+            xs.push_back(g.x); ys.push_back(g.y);
+            ws.push_back(g.width); hs.push_back(g.height);
+        }
+        auto med = [](std::vector<int>& a) {
+            std::sort(a.begin(), a.end());
+            return a[a.size() / 2];
+        };
+        cv::Rect fg(med(xs), med(ys), med(ws), med(hs));
+        if (fg.width > 0 && fg.height > 0) {
+            calib_.faceGuide = fg;
+            calib_.hasFaceGuide = true;
+        }
+        guideSamples_.clear();
+    }
 }
 
 bool GazeTracker::saveCalibration(const std::string& path) const
@@ -268,6 +323,12 @@ bool GazeTracker::saveCalibration(const std::string& path) const
     fs << "eyeScale"   << calib_.eyeScale;
     fs << "headCenter" << calib_.headCenter;
     fs << "headScale"  << calib_.headScale;
+    if (calib_.hasFaceGuide) {
+        fs << "guideX" << calib_.faceGuide.x
+           << "guideY" << calib_.faceGuide.y
+           << "guideW" << calib_.faceGuide.width
+           << "guideH" << calib_.faceGuide.height;
+    }
     return true;
 }
 
@@ -285,6 +346,17 @@ bool GazeTracker::loadCalibration(const std::string& path)
     fs["eyeScale"]   >> d.eyeScale;
     fs["headCenter"] >> d.headCenter;
     fs["headScale"]  >> d.headScale;
+    try {
+        int gx = 0, gy = 0, gw = 0, gh = 0;
+        fs["guideX"] >> gx; fs["guideY"] >> gy;
+        fs["guideW"] >> gw; fs["guideH"] >> gh;
+        if (gw > 0 && gh > 0) {
+            d.faceGuide = cv::Rect(gx, gy, gw, gh);
+            d.hasFaceGuide = true;
+        }
+    } catch (const cv::Exception&) {
+        // 旧版标定文件没有头部参考框，忽略
+    }
     if (d.eyeValid && (d.eyeScale.x < kMinEyeScale || d.eyeScale.y < kMinEyeScale))
         d.eyeValid = false;
     if (d.headValid && (d.headScale.x < kMinHeadScale || d.headScale.y < kMinHeadScale))
@@ -299,32 +371,88 @@ bool GazeTracker::findPupil(const cv::Mat& gray, const cv::Rect& eyeRoi, cv::Poi
     cv::Rect roi = eyeRoi & cv::Rect(0, 0, gray.cols, gray.rows);
     if (roi.width < 8 || roi.height < 8) return false;
 
-    // 排除眼框上方 20%（多为眉毛，比瞳孔还暗，会把质心带跑）
-    cv::Rect inner(roi.x, roi.y + roi.height * 2 / 10,
-                   roi.width, roi.height * 8 / 10);
-    inner &= cv::Rect(0, 0, gray.cols, gray.rows);
-    if (inner.width < 8 || inner.height < 8) return false;
+    // 整个眼框 + 内切椭圆掩码：
+    //   1) 不裁掉上方 20% —— 眼球上转时瞳孔正好进入那一条，裁掉后 y 方向就没有信号；
+    //   2) 椭圆外的四角（眼角、睫毛、镜框）不参与，这些是静态暗块；
+    //   3) 中心用距离变换峰值 + 霍夫圆精修，避免闭眼/镜框把质心拖住。
+    cv::Mat eye = gray(roi);
+    cv::Mat blur;
+    cv::GaussianBlur(eye, blur, cv::Size(5, 5), 0);
 
-    cv::Mat eye = gray(inner);
-    cv::GaussianBlur(eye, eye, cv::Size(5, 5), 0);
-
-    // 自适应阈值：瞳孔/虹膜比皮肤暗很多
     cv::Mat bin;
-    cv::threshold(eye, bin, 0, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
+    cv::threshold(blur, bin, 0, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
 
-    // 形态学去掉噪点
+    cv::Mat mask = cv::Mat::zeros(bin.size(), CV_8UC1);
+    cv::ellipse(mask, cv::Point(bin.cols / 2, bin.rows / 2),
+                cv::Size(std::max(1, bin.cols / 2 - 1), std::max(1, bin.rows / 2 - 1)),
+                0, 0, 360, 255, cv::FILLED);
+    cv::bitwise_and(bin, mask, bin);
+
     cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
     cv::morphologyEx(bin, bin, cv::MORPH_OPEN, kernel);
 
     double darkRatio = cv::countNonZero(bin) / (double)(bin.rows * bin.cols);
-    // 暗像素太少没瞳孔；太多说明阈值把整只眼都判暗了（闭眼/全黑），不可信
     if (darkRatio < 0.02 || darkRatio > 0.6) return false;
 
-    cv::Moments m = cv::moments(bin, true);
-    if (m.m00 < 20.0) return false;
+    // 候选 1：距离变换峰值所在连通块质心
+    cv::Mat dist;
+    cv::distanceTransform(bin, dist, cv::DIST_L2, 5);
+    double maxD = 0;
+    cv::Point maxLoc;
+    cv::minMaxLoc(dist, nullptr, &maxD, nullptr, &maxLoc);
+    cv::Point2f dtCenter;
+    bool dtOk = false;
+    if (maxD >= 2.0) {
+        cv::Mat core = (dist >= (float)(maxD * 0.8));
+        cv::Mat labels;
+        cv::connectedComponents(core, labels);
+        int lbl = labels.at<int>(maxLoc);
+        if (lbl > 0) {
+            cv::Mat one = (labels == lbl);
+            cv::Moments m = cv::moments(one, true);
+            if (m.m00 >= 1.0) {
+                dtCenter = cv::Point2f((float)(m.m10 / m.m00), (float)(m.m01 / m.m00));
+                dtOk = true;
+            }
+        }
+    }
+    if (!dtOk) return false;
 
-    pupilOut.x = inner.x + (float)(m.m10 / m.m00);
-    pupilOut.y = inner.y + (float)(m.m01 / m.m00);
+    // 候选 2：霍夫圆检测虹膜圆盘，只在 DT 中心附近接受，防镜框/反光假圆
+    {
+        double scale = std::max(1.0, 90.0 / std::max(1, roi.width));
+        cv::Mat up;
+        if (scale > 1.0) cv::resize(gray(roi), up, cv::Size(), scale, scale, cv::INTER_LINEAR);
+        else up = gray(roi).clone();
+        cv::GaussianBlur(up, up, cv::Size(3, 3), 0);
+        std::vector<cv::Vec3f> circles;
+        const float w = (float)up.cols;
+        int minR = std::max(3, (int)(w * 0.10f));
+        int maxR = std::max(minR + 2, (int)(w * 0.34f));
+        cv::HoughCircles(up, circles, cv::HOUGH_GRADIENT, 1.2,
+                         std::max(4.0f, w * 0.35f), 80, 18, minR, maxR);
+        cv::Point2f best;
+        float bestD = 1e9f;
+        bool found = false;
+        for (const auto& c : circles) {
+            cv::Point2f center(c[0] / (float)scale, c[1] / (float)scale);
+            float rad = c[2] / (float)scale;
+            if (rad < roi.width * 0.12f || rad > roi.width * 0.32f) continue;
+            float d = (float)std::sqrt((center.x - dtCenter.x) * (center.x - dtCenter.x) +
+                                       (center.y - dtCenter.y) * (center.y - dtCenter.y));
+            if (d < std::max(4.f, roi.width * 0.18f) && d < bestD) {
+                bestD = d;
+                best = center;
+                found = true;
+            }
+        }
+        if (found) {
+            pupilOut = cv::Point2f(roi.x + best.x, roi.y + best.y);
+            return true;
+        }
+    }
+
+    pupilOut = cv::Point2f(roi.x + dtCenter.x, roi.y + dtCenter.y);
     return true;
 }
 
@@ -443,27 +571,90 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
     res.faceBox = faces[0]; // 只取最大/第一张脸
 
     // ---------- 任务3：人眼检测 ----------
-    // 眼睛一般在人脸的上半部分，缩小搜索范围可以提速+降误检
-    cv::Rect upper(res.faceBox.x, res.faceBox.y,
-                   res.faceBox.width, res.faceBox.height * 55 / 100);
-    upper &= cv::Rect(0, 0, gray.cols, gray.rows);
+    // 优先用可选的 dlib 68 点关键点：眼框由关键点直接给出，比 Haar 稳定；
+    // 未编译 dlib、模型缺失或预测失败时回退 Haar。
+    bool usedLandmarks = false;
+#ifdef EYEGAZE_USE_DLIB
+    if (landmarkOk_) {
+        try {
+            dlib::cv_image<unsigned char> dimg(gray);
+            dlib::rectangle drect(res.faceBox.x, res.faceBox.y,
+                                  res.faceBox.x + res.faceBox.width - 1,
+                                  res.faceBox.y + res.faceBox.height - 1);
+            dlib::full_object_detection shape = landmarkPredictor_(dimg, drect);
+            if (shape.num_parts() == 68) {
+                // 用关键点包围盒作为脸框（比 Haar 框稳定），头部通道与参考框都用它
+                int minx = gray.cols, miny = gray.rows, maxx = 0, maxy = 0;
+                for (int i = 0; i < 68; ++i) {
+                    minx = std::min(minx, (int)shape.part(i).x());
+                    maxx = std::max(maxx, (int)shape.part(i).x());
+                    miny = std::min(miny, (int)shape.part(i).y());
+                    maxy = std::max(maxy, (int)shape.part(i).y());
+                }
+                if (maxx > minx && maxy > miny)
+                    res.faceBox = cv::Rect(minx, miny, maxx - minx + 1, maxy - miny + 1);
 
-    std::vector<cv::Rect> eyes;
-    eyeCascade_.detectMultiScale(gray(upper), eyes, 1.1, 4, 0,
-                                 cv::Size(res.faceBox.width / 12, res.faceBox.height / 14));
-    for (auto& e : eyes) {
-        EyeInfo info;
-        info.box = e + cv::Point(upper.x, upper.y);
-        info.hasPupil = findPupil(gray, info.box, info.pupil);
-        res.eyes.push_back(info);
+                for (int k = 0; k < 2; ++k) {
+                    int base = 36 + k * 6;
+                    int ex0 = gray.cols, ey0 = gray.rows, ex1 = 0, ey1 = 0;
+                    for (int i = 0; i < 6; ++i) {
+                        ex0 = std::min(ex0, (int)shape.part(base + i).x());
+                        ex1 = std::max(ex1, (int)shape.part(base + i).x());
+                        ey0 = std::min(ey0, (int)shape.part(base + i).y());
+                        ey1 = std::max(ey1, (int)shape.part(base + i).y());
+                    }
+                    if (ex1 <= ex0 || ey1 <= ey0) continue;
+                    int mw = std::max(2, (ex1 - ex0) / 8);
+                    int mh = std::max(2, (ey1 - ey0) / 4);
+                    cv::Rect box(ex0 - mw, ey0 - mh, (ex1 - ex0) + 2 * mw, (ey1 - ey0) + 2 * mh);
+                    box &= cv::Rect(0, 0, gray.cols, gray.rows);
+                    if (box.width < 8 || box.height < 8) continue;
+                    // 参考中心用两眼角中点，尺度用眼角距的一半：
+                    // 用眼睑包围盒中心时上眼睑会跟着眼球上下转，会抵消竖直信号。
+                    cv::Point2f c0((float)shape.part(base + 0).x(), (float)shape.part(base + 0).y());
+                    cv::Point2f c1((float)shape.part(base + 3).x(), (float)shape.part(base + 3).y());
+                    float halfCorner = std::max(2.f, (float)cv::norm(c0 - c1) * 0.5f);
+                    EyeInfo info;
+                    info.box = box;
+                    info.refCenter = (c0 + c1) * 0.5f;
+                    info.halfSize = cv::Point2f(halfCorner, halfCorner);
+                    info.hasPupil = findPupil(gray, info.box, info.pupil);
+                    res.eyes.push_back(info);
+                }
+                usedLandmarks = true;
+            }
+        } catch (const std::exception&) {
+            // 预测失败，回退 Haar
+        }
+    }
+#endif
+
+    if (!usedLandmarks) {
+        // 眼睛一般在人脸的上半部分，缩小搜索范围可以提速+降误检
+        cv::Rect upper(res.faceBox.x, res.faceBox.y,
+                       res.faceBox.width, res.faceBox.height * 55 / 100);
+        upper &= cv::Rect(0, 0, gray.cols, gray.rows);
+
+        std::vector<cv::Rect> eyes;
+        eyeCascade_.detectMultiScale(gray(upper), eyes, 1.1, 4, 0,
+                                     cv::Size(res.faceBox.width / 12, res.faceBox.height / 14));
+        for (auto& e : eyes) {
+            EyeInfo info;
+            info.box = e + cv::Point(upper.x, upper.y);
+            info.refCenter = cv::Point2f(info.box.x + info.box.width * 0.5f,
+                                         info.box.y + info.box.height * 0.5f);
+            info.halfSize = cv::Point2f(info.box.width * 0.5f, info.box.height * 0.5f);
+            info.hasPupil = findPupil(gray, info.box, info.pupil);
+            res.eyes.push_back(info);
+        }
     }
 
-    // ---------- 任务4a：眼通道（瞳孔相对眼框 ≈ 眼球相对头的转角） ----------
+    // ---------- 任务4a：眼通道（瞳孔相对参考中心 ≈ 眼球相对头的转角） ----------
     float gx = 0, gy = 0; int n = 0;
     for (auto& e : res.eyes) {
         if (!e.hasPupil || e.box.width < 8) continue;
-        float nx = (e.pupil.x - (e.box.x + e.box.width * 0.5f)) / (e.box.width * 0.5f);
-        float ny = (e.pupil.y - (e.box.y + e.box.height * 0.5f)) / (e.box.height * 0.5f);
+        float nx = (e.pupil.x - e.refCenter.x) / std::max(1.f, e.halfSize.x);
+        float ny = (e.pupil.y - e.refCenter.y) / std::max(1.f, e.halfSize.y);
         gx += nx; gy += ny; ++n;
     }
 
@@ -513,6 +704,9 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
     res.rawHead = headRaw;
 
     // ---------- 引导式标定采集：眼/头原始值都算完之后推进 ----------
+    // 看中心点 5（眼相位第一个点）时顺带记录脸框，作为头部参考框
+    if (isCalibrating() && !calibHeadPhase() && calibIndex_ == 0 && res.faceFound)
+        guideSamples_.push_back(res.faceBox);
     updateCalibration(rawEye_, headRaw, n > 0, true);
 
     // ---------- 任务4c：融合 ----------
