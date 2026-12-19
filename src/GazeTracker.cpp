@@ -723,6 +723,8 @@ TrackResult GazeTracker::process(const cv::Mat& frame)
                           kEyeWeight * res.gazeEye.y  + kHeadWeight * res.gazeHead.y);
         break;
     }
+    // 上排 1/2/3 更容易触发：只放大向上分量，水平与下排不放大
+    if (ctl.y < 0.f) ctl.y *= kUpGain;
     ctl.x = std::max(-1.f, std::min(1.f, ctl.x));
     ctl.y = std::max(-1.f, std::min(1.f, ctl.y));
     lastCtl_ = ctl;

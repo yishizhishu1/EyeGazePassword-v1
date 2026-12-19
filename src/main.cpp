@@ -118,13 +118,15 @@ static void layoutGrid(GridUI& g, const cv::Rect& area)
 
 // 由视线偏移 (-1..1) 推出宫格行列
 // idle：正中央很小的"待机区"，避免发呆时在 5 附近抖动
-// dead：三段分界线，大于它才到左右/上下列
+// dead：左右/下排分界线，大于它才到左右/下列
+// topDead：上排分界线，比 dead 小，让 1/2/3 更容易触发
 static bool gazeToCell(const cv::Point2f& gaze, int& r, int& c,
-                       float dead = 0.35f, float idle = 0.15f)
+                       float dead = 0.35f, float idle = 0.15f,
+                       float topDead = 0.30f)
 {
     if (std::fabs(gaze.x) < idle && std::fabs(gaze.y) < idle) return false;
     c = gaze.x < -dead ? 0 : (gaze.x > dead ? 2 : 1);
-    r = gaze.y < -dead ? 0 : (gaze.y > dead ? 2 : 1);
+    r = gaze.y < -topDead ? 0 : (gaze.y > dead ? 2 : 1);
     return true;
 }
 

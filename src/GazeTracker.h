@@ -62,6 +62,9 @@ public:
     static constexpr float kTransWeight = 0.70f;
     static constexpr float kPoseWeight  = 0.30f;
 
+    // 上排 1/2/3 敏感度：只对向上（负 y）分量加增益，水平轴、下排保持不变
+    static constexpr float kUpGain = 1.25f;
+
     // cascadeDir: haarcascade xml 文件所在目录
     bool load(const std::string& cascadeDir);
 

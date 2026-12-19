@@ -27,11 +27,12 @@ struct Stats {
 };
 
 // 与 main.cpp 一致：视线 -> 宫格
-bool gazeToCell(const cv::Point2f& g, int& r, int& c, float dead = 0.35f, float idle = 0.15f)
+bool gazeToCell(const cv::Point2f& g, int& r, int& c, float dead = 0.35f, float idle = 0.15f,
+                float topDead = 0.30f)
 {
     if (std::fabs(g.x) < idle && std::fabs(g.y) < idle) return false;
     c = g.x < -dead ? 0 : (g.x > dead ? 2 : 1);
-    r = g.y < -dead ? 0 : (g.y > dead ? 2 : 1);
+    r = g.y < -topDead ? 0 : (g.y > dead ? 2 : 1);
     return true;
 }
 
