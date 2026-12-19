@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.example.eyegazekeyboard'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.example.eyegazekeyboard"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // OpenCV Android SDK（Maven Central 上的 AAR，自带 Java 类和 native so）
+    implementation 'org.opencv:opencv:4.9.0'
+}

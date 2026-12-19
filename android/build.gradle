@@ -1,0 +1,11 @@
+// 根工程：只声明 Android Gradle 插件，具体配置在 app/build.gradle
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}

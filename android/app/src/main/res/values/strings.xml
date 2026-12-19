@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">眼神密码</string>
+    <string name="usage_title">使用说明</string>
+    <string name="start_use">开始使用</string>
+    <string name="help">说明</string>
+    <string name="calibrate">开始标定</string>
+    <string name="zero">取零位</string>
+    <string name="mode">切换模式</string>
+    <string name="clear">重输</string>
+    <string name="usage_text">欢迎使用“眼神密码”安卓演示版。\n\n【首次使用】\n1. 点击下方“开始使用”，允许相机权限。\n2. 将手机横屏放在面前，脸部完整进入画面，光线充足。\n3. 点击底部“开始标定”，依次注视 5 个黄色圆点：中心、左、右、上、下。\n   每个点保持约 1.5 秒；头可以轻轻跟着圆点动，不要完全僵住。\n4. 标定完成后，注视九宫格中的数字约 0.9 秒即可选中。\n\n【操作】\n- 【切换模式】：在“视线演示”和“密码输入”之间切换。\n- 【密码输入】依次注视 1、2、3、4 输入演示密码 1234；\n  正确显示 ACCESS GRANTED，错误显示 WRONG PASSWORD。\n- 【重输】：清空已输入的密码。\n- 【取零位】：注视正前方中心，把当前视线设为零点。\n- 【开始标定】：重新做 5 点标定；【说明】再次打开本页。\n\n【提示】\n- 尽量让双眼和瞳孔清晰可见；左上角会显示 eyes/pupil 数量。\n- 画面已左右镜像，九宫格方向与屏幕位置一致（看左边 = 选左边）。\n- 视频只在手机本地处理，不上传网络。\n- 本应用是课程演示版，密码固定为 1234，仅用于展示“眼神输入密码”流程。</string>
+    <string name="camera_permission_denied">需要相机权限才能使用眼神密码</string>
+    <string name="opencv_failed">OpenCV 初始化失败，请重新打开应用</string>
+</resources>

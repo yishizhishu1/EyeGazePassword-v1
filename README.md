@@ -12,7 +12,7 @@
 | 3 | 人眼检测 | 人脸**上半区域**内用 `haarcascade_eye_tree_eyeglasses.xml` | `src/GazeTracker.cpp` |
 | 4 | 视线追踪 + 九宫格 | 瞳孔质心（眼通道）+ 脸框平移/转角（头通道）**融合** → 映射 3×3 格，凝视约 1s 选中；按 `K` 可做 5 点眼 + 5 点头引导式标定 | `src/GazeTracker.cpp` / `main.cpp` |
 | 5 | 密码输入 | 模式下用九宫格数字输入 4 位密码（演示密码 `1234`） | `src/PasswordGate.*` / `main.cpp` |
-| 6 | 扩展手机 App | **未实现**，见 `PROJECT_PLAN.md` 扩展方向 | — |
+| 6 | 扩展手机 App | 已新增安卓演示版（`android/`）：启动先显示中文使用说明，前置摄像头 + 5 点标定 + 九宫格 + 密码 `1234` | `android/` |
 
 ## 提交你的改进（学生必读：Fork + Pull Request）
 
@@ -110,6 +110,16 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
   标定结果本身与旧版兼容。
 
 > 提示：全屏与窗口模式的九宫格物理位置不同，切换显示模式后建议重新按 `K` 标定一次。
+
+### 任务 6：安卓 App（`android/`）
+
+- 启动 App 先显示中文《使用说明》，点击 **开始使用** 才打开前置摄像头（视频只在本地处理）；
+- 5 点标定（中心、左、右、上、下）→ 九宫格约 0.9 秒凝视选中；
+- **切换模式** 进入密码输入，依次选 `1、2、3、4`，正确 `ACCESS GRANTED`、错误 `WRONG PASSWORD`；
+- 底部还有 **取零位 / 重输 / 说明** 按钮；
+- 构建依赖 JDK 17、Android SDK 34，OpenCV 通过 Maven Central 的
+  `org.opencv:opencv:4.9.0` AAR 引入；用 `gradlew.bat assembleDebug` 生成 APK；
+- 详细说明和已知限制见 [`android/README.md`](android/README.md)。
 
 ### 引导式眼/头标定（推荐先做一次）
 
