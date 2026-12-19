@@ -45,3 +45,6 @@ __pycache__/
 专利草稿-*
 专利评估申请流程.pdf
 专利评估申请材料/
+
+# optional local dlib landmark model (95MB, not uploaded)
+data/*.dat
