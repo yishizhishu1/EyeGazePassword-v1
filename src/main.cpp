@@ -105,8 +105,6 @@ static const int kGridN = 3;
 struct GridUI {
     cv::Rect cells[3][3];
     cv::Rect area;          // 整个宫格区域
-    int dwellFrames = 25;   // 凝视多少帧算"选中"（约 1 秒）
-    int progress[3][3] = {}; // 每格已凝视帧数
 };
 
 static void layoutGrid(GridUI& g, const cv::Rect& area)
@@ -130,37 +128,25 @@ static bool gazeToCell(const cv::Point2f& gaze, int& r, int& c,
     return true;
 }
 
-// 画宫格（半透明覆盖在视频上）；返回本帧"选中"的数字（1~9），0 表示没有
-static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
+// 画宫格（半透明覆盖在视频上）；progress 为当前聚焦格的驻留进度 0..1
+static void drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool hot, float progress)
 {
     static const char* labels[3][3] = { {"1","2","3"}, {"4","5","6"}, {"7","8","9"} };
-    int picked = 0;
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++) {
-            bool hot = aiming && r == curR && c == curC;
-            if (hot) {
-                g.progress[r][c]++;
-                if (g.progress[r][c] >= g.dwellFrames) {
-                    picked = r * 3 + c + 1;
-                    g.progress[r][c] = 0;
-                    for (int i = 0; i < 3; i++)
-                        for (int j = 0; j < 3; j++) g.progress[i][j] = 0;
-                }
-            } else {
-                g.progress[r][c] = 0;
-            }
+            bool isHot = hot && r == curR && c == curC;
 
             // 半透明底色：人脸和检测框仍透得出来
             cv::Rect cr = g.cells[r][c];
             cv::Mat roi = canvas(cr);
             cv::Mat lay(roi.size(), CV_8UC3,
-                        hot ? cv::Scalar(0, 150, 0) : cv::Scalar(50, 50, 50));
-            cv::addWeighted(lay, hot ? 0.55 : 0.40, roi, hot ? 0.45 : 0.60, 0, roi);
-            cv::rectangle(canvas, cr, hot ? cv::Scalar(0, 220, 0) : cv::Scalar(90, 90, 90), 2);
+                        isHot ? cv::Scalar(0, 150, 0) : cv::Scalar(50, 50, 50));
+            cv::addWeighted(lay, isHot ? 0.55 : 0.40, roi, isHot ? 0.45 : 0.60, 0, roi);
+            cv::rectangle(canvas, cr, isHot ? cv::Scalar(0, 220, 0) : cv::Scalar(90, 90, 90), 2);
 
             // 凝视进度条
-            if (hot) {
-                float p = (float)g.progress[r][c] / g.dwellFrames;
+            if (isHot) {
+                float p = std::max(0.f, std::min(1.f, progress));
                 cv::rectangle(canvas,
                     cv::Rect(cr.x + 2, cr.y + 2, (int)((cr.width - 4) * p), 6),
                     cv::Scalar(0, 255, 255), cv::FILLED);
@@ -170,11 +156,68 @@ static int drawGrid(cv::Mat& canvas, GridUI& g, int curR, int curC, bool aiming)
             cv::Point org(cr.x + (cr.width - ts.width) / 2,
                           cr.y + (cr.height + ts.height) / 2);
             cv::putText(canvas, labels[r][c], org, cv::FONT_HERSHEY_SIMPLEX, 1.6,
-                        hot ? cv::Scalar(0, 255, 0) : cv::Scalar(230, 230, 230),
+                        isHot ? cv::Scalar(0, 255, 0) : cv::Scalar(230, 230, 230),
                         3, cv::LINE_AA);
         }
     }
-    return picked;
+}
+
+// ---------------- 凝视选中（时间驱动，与帧率无关） ----------------
+static const double DWELL_MS    = 900.0;   // 凝视约 0.9 秒选中
+static const double GRACE_MS    = 450.0;   // 眨眼/短暂丢检的宽限（期内暂停进度不清零）
+static const double COOLDOWN_MS = 200.0;   // 选中后的冷却
+
+static double nowMs()
+{
+    return cv::getTickCount() * 1000.0 / cv::getTickFrequency();
+}
+
+struct DwellState {
+    int focusR = -1, focusC = -1;
+    double focusMs = 0.0;
+    int candR = -1, candC = -1, candN = 0;
+    double graceMs = 0.0;
+    double cooldownMs = 0.0;
+    int holdR = -1, holdC = -1;    // 选中后需先移开视线才可再次选中
+    double lastMs = 0.0;
+};
+
+// 头部参考框：标定时录下的脸框（没有标定时用画面中央默认框）
+static void drawHeadGuide(cv::Mat& canvas, const cv::Rect& guideFrame, const TrackResult& tr)
+{
+    cv::Scalar color(160, 160, 160);
+    const char* label = "HEAD POSITION";
+    if (tr.faceFound) {
+        cv::Point fc(tr.faceBox.x + tr.faceBox.width / 2, tr.faceBox.y + tr.faceBox.height / 2);
+        bool inside = fc.x >= guideFrame.x && fc.x <= guideFrame.x + guideFrame.width &&
+                      fc.y >= guideFrame.y && fc.y <= guideFrame.y + guideFrame.height;
+        float rw = (float)tr.faceBox.width / (float)std::max(1, guideFrame.width);
+        float rh = (float)tr.faceBox.height / (float)std::max(1, guideFrame.height);
+        bool sizeOk = rw > 0.65f && rw < 1.45f && rh > 0.65f && rh < 1.45f;
+        if (inside && sizeOk) { color = cv::Scalar(0, 220, 0); label = "HEAD OK"; }
+        else {
+            color = cv::Scalar(0, 165, 255);
+            label = inside ? "MOVE CLOSER / FARTHER" : "MOVE HEAD INTO FRAME";
+        }
+    } else {
+        color = cv::Scalar(120, 120, 120);
+    }
+    const int dash = 12, gap = 7, th = 2;
+    for (int x = guideFrame.x; x < guideFrame.x + guideFrame.width; x += dash + gap) {
+        int x2 = std::min(x + dash, guideFrame.x + guideFrame.width);
+        cv::line(canvas, cv::Point(x, guideFrame.y), cv::Point(x2, guideFrame.y), color, th);
+        cv::line(canvas, cv::Point(x, guideFrame.y + guideFrame.height),
+                 cv::Point(x2, guideFrame.y + guideFrame.height), color, th);
+    }
+    for (int y = guideFrame.y; y < guideFrame.y + guideFrame.height; y += dash + gap) {
+        int y2 = std::min(y + dash, guideFrame.y + guideFrame.height);
+        cv::line(canvas, cv::Point(guideFrame.x, y), cv::Point(guideFrame.x, y2), color, th);
+        cv::line(canvas, cv::Point(guideFrame.x + guideFrame.width, y),
+                 cv::Point(guideFrame.x + guideFrame.width, y2), color, th);
+    }
+    cv::putText(canvas, label,
+                cv::Point(guideFrame.x + 2, std::max(20, guideFrame.y - 8)),
+                cv::FONT_HERSHEY_SIMPLEX, 0.55, color, th, cv::LINE_AA);
 }
 
 // 控制模式显示名 / 循环切换
@@ -189,6 +232,34 @@ static const char* ctrlName(ControlMode m)
 static ControlMode nextCtrl(ControlMode m)
 {
     return (ControlMode)(((int)m + 1) % 3);
+}
+
+// 头部量程太小（标定时几乎没动头）时，线性映射会把极小的 rawHead 放大到 ±1，
+// 融合后控制量会被头部通道拖到角落（例如居中却选中 7）。此时自动退回只用眼睛。
+static bool headScaleUsable(const CalibData& cd)
+{
+    const float kMinUsableHead = 0.03f;
+    return cd.headValid && std::min(cd.headScale.x, cd.headScale.y) >= kMinUsableHead;
+}
+
+static void chooseSafeControlMode(GazeTracker& tracker, bool announce)
+{
+    const CalibData& cd = tracker.calibration();
+    if (!headScaleUsable(cd) && cd.eyeValid) {
+        if (tracker.controlMode() != ControlMode::EyeOnly) {
+            tracker.setControlMode(ControlMode::EyeOnly);
+            if (announce)
+                std::cout << "[CTRL] head calibration too small (hScale=(" << cd.headScale.x
+                          << "," << cd.headScale.y << ")); using EYE ONLY to avoid saturation. "
+                          << "Press H to override, or redo K with larger head movement.\n";
+        }
+    } else if (!cd.eyeValid && cd.headValid) {
+        if (tracker.controlMode() != ControlMode::HeadOnly) {
+            tracker.setControlMode(ControlMode::HeadOnly);
+            if (announce)
+                std::cout << "[CTRL] eye calibration invalid; using HEAD ONLY\n";
+        }
+    }
 }
 
 // 在摄像头上画检测框、视线十字，以及头/眼/融合三个方向向量
@@ -350,6 +421,7 @@ int main(int argc, char** argv)
     bool autoCalib = false;     // --calibrate：启动即进入引导式标定
     bool loopVideo = false;     // --loop：循环播放视频，便于无摄像头验证标定
     bool noGui = false;         // --no-gui：不创建窗口/不渲染（CI 冒烟测试、纯算法验证用）
+    bool windowed = false;      // --windowed：窗口模式（默认全屏）
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--camera" && i + 1 < argc)      { camIndex = std::atoi(argv[++i]); camSpecified = true; }
@@ -358,6 +430,7 @@ int main(int argc, char** argv)
         else if (a == "--calibrate")              { autoCalib = true; }
         else if (a == "--loop")                   { loopVideo = true; }
         else if (a == "--no-gui")                 { noGui = true; }
+        else if (a == "--windowed")               { windowed = true; }
     }
 
     GazeTracker tracker;
@@ -389,6 +462,8 @@ int main(int argc, char** argv)
     } else {
         std::cout << "[CALIB] no calibration.yml yet; using auto-range. Press K to calibrate.\n";
     }
+    // 已加载的标定若头部量程过小，直接退回 EYE ONLY，避免头部通道饱和把视线拖偏
+    if (calibLoaded) chooseSafeControlMode(tracker, true);
 
     // ---------- 任务1：摄像头采集 ----------
     cv::VideoCapture cap;
@@ -397,6 +472,11 @@ int main(int argc, char** argv)
     } else {
         if (!camSpecified) camIndex = autoPickCamera();   // 自动挑正常摄像头
         cap.open(camIndex);
+        if (cap.isOpened()) {
+            // 尽量用高分辨率：眼框像素更多，标定与瞳孔定位更稳
+            cap.set(cv::CAP_PROP_FRAME_WIDTH, 1280);
+            cap.set(cv::CAP_PROP_FRAME_HEIGHT, 720);
+        }
     }
     if (!cap.isOpened()) {
         std::cerr << "[ERROR] cannot open camera/video. Try: --camera 1  or  --video test.mp4\n";
@@ -406,11 +486,31 @@ int main(int argc, char** argv)
               << (videoPath.empty() ? std::to_string(camIndex) : videoPath) << "\n";
 
     const std::string winMain = "EyeGazePassword";
+#ifdef _WIN32
+    const int screenW = GetSystemMetrics(SM_CXSCREEN);
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
+#else
+    const int screenW = 1920, screenH = 1080;
+#endif
+    bool fullscreen = !windowed;
+    auto applyWindowMode = [&](bool fs) {
+        if (noGui) return;
+        if (fs) {
+            cv::setWindowProperty(winMain, cv::WND_PROP_FULLSCREEN, cv::WINDOW_FULLSCREEN);
+        } else {
+            cv::setWindowProperty(winMain, cv::WND_PROP_FULLSCREEN, cv::WINDOW_NORMAL);
+            cv::resizeWindow(winMain, 960, 720);
+            cv::moveWindow(winMain, 80, 60);
+        }
+    };
     if (!noGui) {
-        cv::namedWindow(winMain, cv::WINDOW_AUTOSIZE);
+        cv::namedWindow(winMain, cv::WINDOW_NORMAL);
 #ifdef _WIN32
         installMenu(winMain);   // 挂菜单栏：文件/模式/帮助
 #endif
+        applyWindowMode(fullscreen);
+        std::cout << "[INFO] display: " << (fullscreen ? "fullscreen" : "windowed")
+                  << "  screen=" << screenW << "x" << screenH << "  (press F to toggle)\n";
     }
 
     // 语音指导：延迟到首帧检测完成后再初始化，避免影响 OpenCV 并行后端
@@ -427,6 +527,8 @@ int main(int argc, char** argv)
     bool passwordMode = false;
     int calibCooldown = 0;   // 标定结束后短暂禁止选格，避免残留视线误选
     int calibToast = 0;      // “标定完成”提示持续时间（帧）
+    DwellState dwell;        // 时间驱动的凝视选中状态机
+    dwell.lastMs = nowMs();
 
     cv::Mat frame;
     int frameNo = 0;
@@ -498,6 +600,7 @@ int main(int argc, char** argv)
                 voice.say(L"标定失败，请调整坐姿和光线后按 K 重试。",
                           L"Calibration failed. Adjust your position and lighting, then press K to retry.");
 
+            chooseSafeControlMode(tracker, true);
             calibCooldown = 40;
             calibToast = 75;
         }
@@ -528,16 +631,89 @@ int main(int argc, char** argv)
                                   (canvas.rows - barH - gs) / 2, gs, gs));
 
         if (calibCooldown > 0) --calibCooldown;
+        double tnow = nowMs();
+        double dtms = std::min(200.0, std::max(0.0, tnow - dwell.lastMs));
+        dwell.lastMs = tnow;
+
+        bool anyPupil = false;
+        for (const auto& e : tr.eyes) if (e.hasPupil) { anyPupil = true; break; }
+        bool eyesLost = !anyPupil;
+
+        int rawR = -1, rawC = -1;
+        bool hasDir = false;
+        if (!tracker.isCalibrating() && calibCooldown <= 0 && tr.faceFound && !eyesLost)
+            hasDir = gazeToCell(tr.gaze, rawR, rawC);
 
         int curR = -1, curC = -1;
-        // 标定中/冷却期不选格；没脸时不选格，避免视线归零后自动"选 5"
-        bool aiming = !tracker.isCalibrating() && calibCooldown <= 0
-                   && tr.faceFound && gazeToCell(tr.gaze, curR, curC);
-        // 简单防抖：连续 3 帧落在同一格才算数
-        static int lastR = -1, lastC = -1, same = 0;
-        if (aiming && curR == lastR && curC == lastC) same++;
-        else { same = 0; lastR = curR; lastC = curC; }
-        bool stable = aiming && same >= 3;
+        bool hot = false;
+        int picked = 0;
+
+        if (tracker.isCalibrating()) {
+            dwell = DwellState();
+            dwell.lastMs = tnow;
+        } else if (hasDir) {
+            // 选中后必须先离开该格，避免视线还没移开就重复选中
+            if (dwell.holdR >= 0 && (rawR != dwell.holdR || rawC != dwell.holdC))
+                dwell.holdR = dwell.holdC = -1;
+            bool holding = dwell.holdR >= 0;
+
+            // 迟滞：新格需连续出现 3 帧才切换，避免格子边界处来回抖
+            if (rawR == dwell.focusR && rawC == dwell.focusC) {
+                dwell.candN = 0;
+            } else {
+                if (rawR == dwell.candR && rawC == dwell.candC) dwell.candN++;
+                else { dwell.candR = rawR; dwell.candC = rawC; dwell.candN = 1; }
+                if (dwell.focusR < 0 || dwell.candN >= 3) {
+                    dwell.focusR = rawR; dwell.focusC = rawC;
+                    dwell.focusMs = 0.0;
+                    dwell.candN = 0;
+                }
+            }
+            dwell.graceMs = 0.0;
+            if (dwell.cooldownMs > 0.0)
+                dwell.cooldownMs = std::max(0.0, dwell.cooldownMs - dtms);
+            if (dwell.focusR == rawR && dwell.focusC == rawC) {
+                if (!holding && dwell.cooldownMs <= 0.0) {
+                    dwell.focusMs += dtms;
+                    if (dwell.focusMs >= DWELL_MS) {
+                        picked = dwell.focusR * 3 + dwell.focusC + 1;
+                        dwell.holdR = dwell.focusR;
+                        dwell.holdC = dwell.focusC;
+                        dwell.focusMs = 0.0;
+                        dwell.cooldownMs = COOLDOWN_MS;
+                    }
+                }
+                curR = dwell.focusR; curC = dwell.focusC;
+                hot = !holding;
+            } else if (dwell.focusR >= 0) {
+                curR = dwell.focusR; curC = dwell.focusC;
+                hot = true;
+            }
+        } else if (eyesLost || !tr.faceFound || calibCooldown > 0) {
+            // 眨眼 / 短暂丢检 / 标定冷却：宽限期内暂停进度（不清零），超时才清零
+            dwell.graceMs += dtms;
+            if (dwell.graceMs > GRACE_MS) {
+                dwell.focusMs = 0.0;
+                dwell.focusR = dwell.focusC = -1;
+                dwell.candN = 0;
+            }
+            curR = dwell.focusR; curC = dwell.focusC;
+            hot = dwell.focusR >= 0;
+        } else {
+            // 看向正前方待机区：进度缓慢回退
+            dwell.graceMs = 0.0;
+            dwell.focusMs = std::max(0.0, dwell.focusMs - dtms * 1.5);
+            if (dwell.focusMs <= 0.0) {
+                dwell.focusR = dwell.focusC = -1;
+                dwell.candN = 0;
+            }
+            curR = dwell.focusR; curC = dwell.focusC;
+            hot = dwell.focusR >= 0;
+        }
+
+        float progress = (dwell.focusMs > 0.0)
+                             ? (float)std::min(1.0, dwell.focusMs / DWELL_MS)
+                             : 0.f;
 
         // 调试：眼/头/融合三路数值。head 长期为 0 说明没检到脸或转角项被关掉；
         // ctl 长期在 (-0.15,0.15) 说明还停在待机区，要往格子方向看（或动动头）
@@ -545,7 +721,7 @@ int main(int argc, char** argv)
             char dbg[160];
             snprintf(dbg, sizeof(dbg), "eye=(%.2f,%.2f)  head=(%.2f,%.2f)  ctl=(%.2f,%.2f)%s",
                      tr.gazeEye.x, tr.gazeEye.y, tr.gazeHead.x, tr.gazeHead.y,
-                     tr.gaze.x, tr.gaze.y, stable ? "  aiming" : "");
+                     tr.gaze.x, tr.gaze.y, hot ? "  aiming" : "");
             cv::putText(canvas, dbg, cv::Point(10, 84),
                         cv::FONT_HERSHEY_SIMPLEX, 0.55, cv::Scalar(255, 255, 0), 1);
             snprintf(dbg, sizeof(dbg), "cell=(%d,%d)  Ctrl:%s  pose:%s",
@@ -570,9 +746,20 @@ int main(int argc, char** argv)
             }
         }
 
-        int picked = drawGrid(canvas, grid, curR, curC, stable);
+        drawGrid(canvas, grid, curR, curC, hot, progress);
         if (tracker.isCalibrating())
             drawCalibration(canvas, grid, tracker);
+
+        // 头部参考框（标定时自动记录；没有标定就用画面中央默认框）
+        {
+            cv::Rect guideFrame;
+            if (tracker.calibration().hasFaceGuide)
+                guideFrame = tracker.calibration().faceGuide;
+            else
+                guideFrame = cv::Rect(frame.cols * 35 / 100, frame.rows * 22 / 100,
+                                      frame.cols * 30 / 100, frame.rows * 56 / 100);
+            drawHeadGuide(canvas, guideFrame, tr);
+        }
 
         // ---------- 任务5：密码输入 ----------
         // 宫格数字 1~9 对应密码按键；演示密码为 1234
@@ -609,7 +796,13 @@ int main(int argc, char** argv)
 
         int key = -1;
         if (!noGui) {
-            cv::imshow(winMain, canvas);
+            if (fullscreen) {
+                cv::Mat shown;
+                cv::resize(canvas, shown, cv::Size(screenW, screenH));
+                cv::imshow(winMain, shown);
+            } else {
+                cv::imshow(winMain, canvas);
+            }
             key = cv::waitKey(30);
         }
 
@@ -668,6 +861,12 @@ int main(int argc, char** argv)
             // 标定中忽略其它按键，避免误操作
         } else {
             if (key == 27 || key == 'q' || key == 'Q') break;    // ESC/Q 退出
+
+            if (key == 'f' || key == 'F') {                      // 全屏 / 窗口切换
+                fullscreen = !fullscreen;
+                applyWindowMode(fullscreen);
+                std::cout << "[INFO] display mode: " << (fullscreen ? "fullscreen" : "windowed") << "\n";
+            }
 
             if (key == 'k' || key == 'K') {                      // 开始引导式标定
                 tracker.startCalibration();
