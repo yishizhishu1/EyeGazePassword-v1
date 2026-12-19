@@ -48,7 +48,11 @@
 ## 环境要求
 
 - Visual Studio 2022/2026（含"使用 C++ 的桌面开发"工作负载）
-- OpenCV 4.x（本机默认路径 `D:\opencv\build`，可用环境变量 `OPENCV_DIR` 覆盖）
+- OpenCV 4.x（本机默认路径 `D:\opencv\build` 或 `D:\opencv\opencv490\build`，可用环境变量 `OPENCV_DIR` 覆盖）
+- 可选：**dlib 68 点关键点**（本机 `D:\landmark-deps\dlib-master` + `dlib-build`）。
+  检测到 dlib 时眼睛由 68 点关键点给出（正常 `eyes=2 pupil=2`，比 Haar 稳定）；
+  GitHub Actions 没有 dlib 时自动回退到 Haar 找眼，不影响编译和冒烟测试。
+  模型文件 `data/shape_predictor_68_face_landmarks.dat`（约 95MB）不随仓库提交，需本机自行放置。
 - 一个 USB 摄像头（没有摄像头可用 `--video 文件` 代替）
 
 ## 编译运行
@@ -68,6 +72,7 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 > `--calibrate`：启动即进入引导式标定；`--frames N`：只处理 N 帧后退出；
 > `--loop`：循环播放视频（无摄像头时验证标定流程用）；
 > `--no-gui`：不创建窗口、不渲染，只跑算法管线（GitHub Actions 冒烟测试用）。
+> `--windowed`：以窗口模式启动（默认全屏；运行中按 `F` 切换）。
 > 用视频播放时若提示缺少 `opencv_videoio_ffmpeg490_64.dll`，把 OpenCV `bin` 下的该 DLL
 > 复制到 exe 同级目录即可。
 
@@ -84,6 +89,27 @@ x64\Debug\EyeGazePassword.exe --video data\headmove.avi --calibrate --frames 700
 | `C` | 重取零位（有标定时把当前姿态设为标定中心并保存） |
 | `P` | 开关头部「转角项」（若转头方向反了，可先关掉只留平移项） |
 | `V` | 开关语音指导（标定全过程中文优先播报；无中文语音时自动用英文） |
+| `F` | 全屏 / 960×720 窗口切换（默认全屏） |
+
+### 凝视选中与显示改进（本 PR 新增）
+
+- **时间驱动驻留**：凝视约 **0.9 秒**选中（`DWELL_MS = 900`），进度条 = 已凝视时间 / 0.9s，
+  不再依赖帧率（原来 25 帧在低帧率下会变成 1.5~2.5 秒）；
+- **眨眼/短暂丢检宽限**：瞳孔短暂丢失或眨眼时进度**暂停不清零**（宽限 450ms），
+  超过宽限才清零，避免进度条走到一半一眨眼就归零；
+- **切换迟滞**：新格需连续 3 帧出现才切换聚焦格，减少格边界抖动；
+  选中后必须移开视线（离开该格）才能再次选中，并带 200ms 冷却，防止重复选中；
+- **头部参考框**：标定看中心点 5 时记录脸框中位数，运行时在画面上画虚线框：
+  脸在框内且大小合适显示绿色 `HEAD OK`，偏出显示橙色 `MOVE HEAD INTO FRAME`，
+  大小不对显示 `MOVE CLOSER / FARTHER`；未标定时显示画面中央默认框；
+- **头部标定量程保护**：HEAD 5 点阶段如果没有明显转头，`headScale` 会落到下限，
+  融合后控制量会被头部噪声拖偏；现在两轴都必须达到 0.03（脸宽）才接受头部标定，
+  启动时若发现头量程过小会自动改用 **EYE ONLY**（按 `H` 可手动切回融合/纯头）；
+- **默认全屏**：启动即全屏显示（`F` 切回 960×720 窗口，`--windowed` 以窗口启动，`--no-gui` 仍可用于 CI）；
+- 标定文件在原有字段上增加可选 `guideX/guideY/guideW/guideH`（旧文件没有时自动忽略），
+  标定结果本身与旧版兼容。
+
+> 提示：全屏与窗口模式的九宫格物理位置不同，切换显示模式后建议重新按 `K` 标定一次。
 
 ### 引导式眼/头标定（推荐先做一次）
 
